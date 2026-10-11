@@ -70,7 +70,7 @@ export async function GET(req: NextRequest) {
           const params = new URLSearchParams({
           src: token,
           dst: usdc.address,
-          amount: "1",                    // 1 token unit (human)
+          amount: weiAmount,                    // 1 token unit (human)
           srcDecimals: String(decimals),  // important for Wei conversion
           includeProtocols: "0",
         });
