@@ -3,13 +3,16 @@ import { NextResponse } from "next/server";
 // 1inch router (spender) address mapping.
 // It's the same address on many EVM chains.
 const ONEINCH_SPENDER_BY_CHAIN: Record<number, `0x${string}`> = {
-  1:  "0x111111125421ca6dc452d289314280a0f8842a65", // Ethereum
-  56: "0x1111111254EEB25477B68fb85Ed929f73A960582", // BNB
-  137:"0x1111111254EEB25477B68fb85Ed929f73A960582", // Polygon
-  42161:"0x1111111254EEB25477B68fb85Ed929f73A960582", // Arbitrum
-  10: "0x1111111254EEB25477B68fb85Ed929f73A960582", // Optimism
-  8453:"0x1111111254EEB25477B68fb85Ed929f73A960582", // Base
-  // add more as we enable them
+  1:     "0x111111125421ca6dc452d289314280a0f8842a65", // Ethereum
+  56:    "0x111111125421ca6dc452d289314280a0f8842a65", // BNB
+  137:   "0x111111125421ca6dc452d289314280a0f8842a65", // Polygon
+  43114: "0x111111125421ca6dc452d289314280a0f8842a65", // Avalanche
+  100:   "0x111111125421ca6dc452d289314280a0f8842a65", // Gnosis
+  42161: "0x111111125421ca6dc452d289314280a0f8842a65", // Arbitrum
+  10:    "0x111111125421ca6dc452d289314280a0f8842a65", // Optimism
+  8453:  "0x111111125421ca6dc452d289314280a0f8842a65", // Base
+  324:   "0x6fd4383cb451173d5f9304f041c7bcbf27d561ff", // zkSync Era
+  59144: "0x111111125421ca6dc452d289314280a0f8842a65", // Linea
 };
 
 export async function GET(req: Request) {
