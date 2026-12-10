@@ -93,7 +93,10 @@ export function useEvmQuote(args: UseEvmQuoteArgs): UseEvmQuoteResult {
     const ac = new AbortController();
     abortRef.current = ac;
 
-    const u = new URL("/api/quote/oneinch", window.location.origin);
+    const sushiChains = [250, 42220, 42170, 534352, 5000, 81457, 2222];
+    const provider = sushiChains.includes(chainId) ? "sushi" : "oneinch";
+
+    const u = new URL(`/api/quote/${provider}`, window.location.origin);
     u.searchParams.set("chainId", String(chainId));
     u.searchParams.set("src", src.address);
     u.searchParams.set("dst", dst.address);
@@ -193,5 +196,17 @@ export function useEvmQuote(args: UseEvmQuoteArgs): UseEvmQuoteResult {
     };
   }, [payload, amount, srcUsd, dstUsd, nativeUsd, dst.decimals, gasUsdOverride]);
 
-  return { loading, error, data, raw: payload?.raw };
+  return {
+    loading,
+    error,
+    data,
+    raw: payload?.provider === "sushi"
+      ? {
+          ...payload.raw,
+          dstAmount: payload.quote?.dstAmount,
+          gas: payload.quote?.gas,
+          routeSummary: payload.quote?.routeSummary,
+        }
+      : payload?.raw
+  };
 }

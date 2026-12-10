@@ -27,14 +27,29 @@ export function useAllowance(args: {
   const client = usePublicClient({ chainId });
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string>();
-  const [wei, setWei] = useState<bigint | null>(null);
+  const requestKey = [
+    chainId, token, owner, spender
+  ].join(":").toLowerCase();
+
+  const [result, setResult] = useState<{
+    key: string;
+    wei: bigint;
+  } | null>(null);
+
+  const wei = result?.key === requestKey
+    ? result.wei
+    : null;
 
   useEffect(() => {
     let alive = true;
     async function go() {
       setError(undefined);
-      setWei(null);
-      if (!client || !chainId || !token || !owner || !spender) return;
+      setResult(null);
+      if (!client || !chainId || !token || !owner || !spender ||
+          client.chain?.id !== chainId) {
+        setLoading(false);
+        return;
+      }
       setLoading(true);
       try {
         const out = await client.readContract({
@@ -44,7 +59,10 @@ export function useAllowance(args: {
           args: [owner, spender],
         });
         if (!alive) return;
-        setWei(out as bigint);
+        setResult({
+          key: requestKey,
+          wei: out as bigint,
+        });
       } catch (e: any) {
         if (!alive) return;
         setError(e?.message || "allowance failed");

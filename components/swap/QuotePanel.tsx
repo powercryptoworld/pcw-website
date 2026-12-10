@@ -40,82 +40,6 @@ function parseAmountToWei(amount: string, decimals: number) {
   const d = Math.max(0, Math.min(36, decimals || 0));
   const pad = (f + "0".repeat(d)).slice(0, d);
   try {
-    async function handleApproveClickV2() {
-      try {
-        const meta = getMetaMaskProvider();
-        if (!meta?.request) {
-          alert("No EVM wallet (MetaMask) found.");
-          return;
-        }
-        if (!src.address || !spender || !wallet) {
-          alert("Missing token/spender/wallet for approval.");
-          return;
-        }
-
-        // Try to switch to the correct chain (ignore failures)
-        try {
-          const chainHex = "0x" + Number(chainId).toString(16);
-          await meta.request({
-            method: "wallet_switchEthereumChain",
-            params: [{ chainId: chainHex }],
-          });
-        } catch (err) {
-          console.warn("approve chain switch skipped/failed", err);
-        }
-
-        const u = new URL("/api/oneinch/approve", window.location.origin);
-        u.searchParams.set("chainId", String(chainId));
-        u.searchParams.set("token", String(src.address));
-        u.searchParams.set("wallet", String(wallet));
-
-        const r = await fetch(u.toString(), { cache: "no-store" });
-        const j = await r.json();
-        if (!j?.ok || !j?.tx) {
-          console.error("Approve tx error", j);
-          alert("Approve tx not available");
-          return;
-        }
-
-        const tx = j.tx as { to: string; data: string; value?: string };
-
-        // 1inch gives decimal strings; MetaMask wants hex
-        let valueHex = "0x0";
-        try {
-          const raw = tx.value ?? "0";
-          const bn = BigInt(raw);
-          valueHex = "0x" + bn.toString(16);
-        } catch (e) {
-          console.warn("approve value hex fallback", e);
-        }
-
-        await meta.request({
-          method: "eth_sendTransaction",
-          params: [
-            {
-              from: wallet,
-              to: tx.to,
-              data: tx.data,
-              value: valueHex,
-            },
-          ],
-        });
-
-        // soft refresh so allowance updates
-        setTimeout(() => {
-          try {
-            (window as any).location?.reload();
-          } catch {}
-        }, 8000);
-      } catch (err) {
-        console.error("approve send failed", err);
-        alert(
-          "Approve send failed: " +
-            (err instanceof Error ? err.message : String(err))
-        );
-      }
-    }
-
-
     return (BigInt(i || "0") * (10n ** BigInt(d)) + BigInt(pad || "0"));
   } catch {
     return 0n;
@@ -282,23 +206,52 @@ export default function QuotePanel({ chainId, src, dst, amount, defaultSlippageB
   }, [chainId, nativeAddr, nativeUsd, gasUnits, selectedGasWei, gasGwei, gasUsd, quoteGasStr, speed]);
 
 
-  // Spender + allowance (read-only)
-  const [spender, setSpender] = useState<Address | undefined>();
+  // Provider-specific spender and allowance (read-only)
+  const isSushiChain = [
+    250, 42220, 42170, 534352, 5000, 81457, 2222
+  ].includes(chainId);
+
+  const [spenderInfo, setSpenderInfo] = useState<{
+    chainId: number;
+    address: Address;
+  }>();
+
+  const spender: Address | undefined = isSushiChain
+    ? "0xac4c6e212a361c968f1725b4d055b47e63f80b75"
+    : spenderInfo?.chainId === chainId
+      ? spenderInfo.address
+      : undefined;
+
   useEffect(() => {
     let alive = true;
+    setSpenderInfo(undefined);
+
+    if (isSushiChain) return;
+
     (async () => {
       try {
-        const u = new URL("/api/oneinch/spender", window.location.origin);
+        const u = new URL(
+          "/api/oneinch/spender", window.location.origin
+        );
         u.searchParams.set("chainId", String(chainId));
-        const r = await fetch(u.toString(), { cache: "no-store" });
+
+        const r = await fetch(u.toString(), {
+          cache: "no-store"
+        });
+
         const j = await r.json();
-        if (!alive) return;
-        if (j?.ok && j?.spender) setSpender(j.spender as Address);
-        else setSpender(undefined);
-      } catch { if (alive) setSpender(undefined); }
+
+        if (alive && r.ok && j?.ok && j?.spender) {
+          setSpenderInfo({
+            chainId,
+            address: j.spender as Address,
+          });
+        }
+      } catch {}
     })();
+
     return () => { alive = false; };
-  }, [chainId]);
+  }, [chainId, isSushiChain]);
 
   const isSrcNative = !src.address;
   const allowance = useAllowance({
@@ -350,138 +303,15 @@ export default function QuotePanel({ chainId, src, dst, amount, defaultSlippageB
 
   
     const canSwap =
+      !!spender &&
+      allowance.allowanceWei != null &&
+      !allowance.loading &&
+      [1, 56, 137, 43114, 100, 42161, 10, 8453, 324, 59144].includes(chainId) &&
       !!wallet &&
       !!src?.address &&
       !!dst?.address &&
       !!amount &&
       Number(amount) > 0;
-
-    async function handleSwapClick() {
-      try {
-        if (!wallet) {
-          alert("Connect wallet first");
-          return;
-        }
-        if (!amount || Number(amount) <= 0) {
-          alert("Enter an amount");
-          return;
-        }
-        if (!src?.address || !dst?.address) {
-          alert("Choose tokens");
-          return;
-        }
-
-        const meta = getMetaMaskProvider();
-        if (!meta || !meta.request) {
-          alert("No EVM wallet (MetaMask) found.");
-          return;
-        }
-
-        // Try to switch to the right chain (ok if this fails)
-        try {
-          const chainHex = "0x" + Number(chainId).toString(16);
-          await meta.request({
-            method: "wallet_switchEthereumChain",
-            params: [{ chainId: chainHex }],
-          });
-        } catch (err) {
-          console.warn("chain switch skipped/failed", err);
-        }
-
-        const u = new URL("/api/swap/oneinch", window.location.origin);
-        u.searchParams.set("chainId", String(chainId));
-        u.searchParams.set("from", String(wallet));
-        u.searchParams.set("src", String(src.address));
-        u.searchParams.set("dst", String(dst.address));
-        u.searchParams.set("amount", String(amount));
-        u.searchParams.set("srcDecimals", String(src.decimals ?? 18));
-        u.searchParams.set("slippageBps", String(slippageBps));
-        const r = await fetch(u.toString(), { cache: "no-store" });
-        const j = await r.json();
-        if (!j || !j.ok || !j.tx) {
-          console.error("swap tx error", j);
-          alert("Swap tx not available");
-          return;
-        }
-
-        const tx = j.tx;
-        const valueHex =
-          tx.value && tx.value !== "0"
-            ? "0x" + BigInt(tx.value).toString(16)
-            : "0x0";
-
-        await meta.request({
-          method: "eth_sendTransaction",
-          params: [
-            {
-              from: wallet,
-              to: tx.to,
-              data: tx.data,
-              value: valueHex,
-            },
-          ],
-        });
-      } catch (err) {
-        console.error("swap send failed", err);
-        alert(
-          "Swap send failed: " +
-            (err instanceof Error ? err.message : String(err))
-        );
-      }
-    }
-
-
-//     const canSwap =
-      !!wallet &&
-      !!src?.address &&
-      !!dst?.address &&
-      !!amount &&
-      Number(amount) > 0;
-
-    async function handleSwapClick() {
-      try {
-        const meta = getMetaMaskProvider();
-        if (!meta?.request) {
-          alert("No EVM wallet (MetaMask) found.");
-          return;
-        }
-
-        const u = new URL("/api/swap/oneinch", window.location.origin);
-        u.searchParams.set("chainId", String(chainId));
-        u.searchParams.set("from", String(wallet ?? ""));
-        u.searchParams.set("src", String(src.address));
-        u.searchParams.set("dst", String(dst.address));
-        u.searchParams.set("amount", String(amount));
-        u.searchParams.set("srcDecimals", String(src.decimals ?? 18));
-        u.searchParams.set("slippageBps", String(slippageBps));
-
-        const r = await fetch(u.toString(), { cache: "no-store" });
-        const j = await r.json();
-        if (!j?.ok || !j?.tx) {
-          console.error("Swap tx error", j);
-          alert("Swap quote not available.");
-          return;
-        }
-
-        const tx = j.tx;
-
-        await meta.request({
-          method: "eth_sendTransaction",
-          params: [
-            {
-              from: wallet,
-              to: tx.to,
-              data: tx.data,
-              value: tx.value ?? "0x0",
-              gas: tx.gas,
-              gasPrice: tx.gasPrice,
-            },
-          ],
-        });
-      } catch (err) {
-        console.error("swap failed", err);
-      }
-    }
 
   // Amount needed in wei for approval compare
   const amountWeiNeeded = useMemo(
@@ -498,6 +328,10 @@ export default function QuotePanel({ chainId, src, dst, amount, defaultSlippageB
     const needsApproval = false; // force Uniswap-style flow
 
   const canDoPrimary =
+      !!spender &&
+      allowance.allowanceWei != null &&
+      !allowance.loading &&
+      [1, 56, 137, 43114, 100, 42161, 10, 8453, 324, 59144].includes(chainId) &&
     !!wallet &&
     !!src?.address &&
     !!dst?.address &&
@@ -524,12 +358,16 @@ export default function QuotePanel({ chainId, src, dst, amount, defaultSlippageB
           params: [{ chainId: chainHex }],
         });
       } catch (err) {
-        console.warn("approve: chain switch skipped/failed", err);
+        console.error("approve: chain switch failed", err);
+        alert("Please switch to the selected network before continuing.");
+        return;
       }
 
       const u = new URL("/api/oneinch/approve", window.location.origin);
       u.searchParams.set("chainId", String(chainId));
       u.searchParams.set("token", String(src.address));
+      u.searchParams.set("amount", amountWeiNeeded.toString());
+
       u.searchParams.set("wallet", String(wallet));
 
       const r = await fetch(u.toString(), { cache: "no-store" });
@@ -598,7 +436,9 @@ export default function QuotePanel({ chainId, src, dst, amount, defaultSlippageB
           params: [{ chainId: chainHex }],
         });
       } catch (err) {
-        console.warn("swap: chain switch skipped/failed", err);
+        console.error("swap: chain switch failed", err);
+        alert("Please switch to the selected network before continuing.");
+        return;
       }
 
       const u = new URL("/api/swap/oneinch", window.location.origin);
@@ -914,6 +754,8 @@ export function SwapLabApprovalPreviewInline(props: {
     const url = new URL("/api/oneinch/approve", window.location.origin);
     url.searchParams.set("chainId", String(chainId));
     url.searchParams.set("token", String(src!.address));
+    url.searchParams.set("amount", "1");
+
     url.searchParams.set("wallet", String(wallet));
 
     setLoading(true);
