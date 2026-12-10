@@ -3,7 +3,7 @@ import { NextResponse } from "next/server";
 // 1inch router (spender) address mapping.
 // It's the same address on many EVM chains.
 const ONEINCH_SPENDER_BY_CHAIN: Record<number, `0x${string}`> = {
-  1:  "0x1111111254EEB25477B68fb85Ed929f73A960582", // Ethereum
+  1:  "0x111111125421ca6dc452d289314280a0f8842a65", // Ethereum
   56: "0x1111111254EEB25477B68fb85Ed929f73A960582", // BNB
   137:"0x1111111254EEB25477B68fb85Ed929f73A960582", // Polygon
   42161:"0x1111111254EEB25477B68fb85Ed929f73A960582", // Arbitrum
