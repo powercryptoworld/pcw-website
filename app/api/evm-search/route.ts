@@ -1,4 +1,25 @@
 import { NextResponse } from "next/server";
+import {
+  createPublicClient,
+  http,
+  erc20Abi,
+  type Address
+} from "viem";
+
+import {
+  mainnet, bsc, polygon, base, arbitrum, optimism,
+  avalanche, fantom, gnosis, celo, aurora,
+  arbitrumNova, zkSync, linea, scroll, mantle,
+  blast, zora, kava, moonbeam
+} from "viem/chains";
+
+const metadataChains = [
+  mainnet, bsc, polygon, base, arbitrum, optimism,
+  avalanche, fantom, gnosis, celo, aurora,
+  arbitrumNova, zkSync, linea, scroll, mantle,
+  blast, zora, kava, moonbeam
+];
+
 import { findKnownByAddress, findKnownByQuery } from "./known";
 
 // minimal chain map for logos & normalization
@@ -241,6 +262,61 @@ async function fetchDexscreenerByAddress(addr: string): Promise<Item[]> {
   }
 }
 
+async function fillMissingDecimals(items: Item[]) {
+  const output = [...items];
+
+  for (let start = 0; start < output.length; start += 5) {
+    await Promise.all(
+      output.slice(start, start + 5).map(async item => {
+        if (
+          item.decimals != null &&
+          Number.isInteger(item.decimals) &&
+          item.decimals >= 0 &&
+          item.decimals <= 36
+        ) return;
+
+        item.decimals = null;
+
+        const chain = metadataChains.find(
+          c => c.id === item.chainId
+        );
+
+        if (!chain || !isHexAddr(item.address)) return;
+
+        try {
+          const client = createPublicClient({
+            chain,
+            transport: http(
+              chain.id === 81457
+                ? "https://81457.rpc.thirdweb.com"
+                : undefined,
+              { timeout: 10000, retryCount: 0 }
+            )
+          });
+
+          if (await client.getChainId() !== item.chainId) return;
+
+          const decimals = await client.readContract({
+            address: item.address as Address,
+            abi: erc20Abi,
+            functionName: "decimals"
+          });
+
+          if (
+            Number.isInteger(decimals) &&
+            decimals >= 0 &&
+            decimals <= 36
+          ) {
+            item.decimals = decimals;
+          }
+        } catch {}
+      })
+    );
+  }
+
+  return output;
+}
+
 export async function GET(req: Request) {
   const { searchParams } = new URL(req.url);
   const q = (searchParams.get("q") || "").trim();
@@ -304,7 +380,9 @@ export async function GET(req: Request) {
       }
     }
 
-    return NextResponse.json({ items }, { status: 200 });
+    return NextResponse.json({
+      items: await fillMissingDecimals(items)
+    }, { status: 200 });
   }
 
   // NAME/SYMBOL PATH
@@ -371,5 +449,7 @@ export async function GET(req: Request) {
     return true;
   }).slice(0, 30);
 
-  return NextResponse.json({ items: deduped }, { status: 200 });
+  return NextResponse.json({
+    items: await fillMissingDecimals(deduped)
+  }, { status: 200 });
 }

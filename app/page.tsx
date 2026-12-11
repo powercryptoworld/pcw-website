@@ -176,10 +176,20 @@ export default function Page() {
   }, []);
 
   const applyEvmSelection = (t: any) => {
+    if (
+      t.decimals == null ||
+      !Number.isInteger(Number(t.decimals)) ||
+      Number(t.decimals) < 0 ||
+      Number(t.decimals) > 36
+    ) {
+      alert("Token decimals could not be verified. Please search again.");
+      return;
+    }
+
     const picked: TokenRef = {
       chainId: (t.chainId ?? selectedChainId) as number,
       address: t.address as Addr,
-      decimals: Number(t.decimals ?? 18),
+      decimals: Number(t.decimals),
       symbol: t.symbol || "TKN",
       name: t.name || "Token",
       logoURI: t.logoURI || null as any,
@@ -315,7 +325,7 @@ export default function Page() {
                 chainId={chainId}
                 src={payToken as any}
                 dst={receiveToken as any}
-                amount={mode === "pay" ? payAmount : receiveAmount}
+                amount={payAmount}
                 defaultSlippageBps={50}
               />
             </div>

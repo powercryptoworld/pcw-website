@@ -1,7 +1,12 @@
 "use client";
 
-import { useEffect, useState , useMemo} from "react";
-import type { Address } from "viem";
+import { useEffect, useState, useMemo, useRef } from "react";
+import {
+  formatUnits,
+  encodeFunctionData,
+  erc20Abi,
+  type Address
+} from "viem";
 import { useUsdQuote } from "@/hooks/useUsdQuote";
 import { wrappedAddressFor } from "@/hooks/useWrappedMap";
 import { useEvmQuote } from "@/hooks/useEvmQuote";
@@ -211,6 +216,29 @@ export default function QuotePanel({ chainId, src, dst, amount, defaultSlippageB
     250, 42220, 42170, 534352, 5000, 81457, 2222
   ].includes(chainId);
 
+  const sushiExecutionEnabled =
+    process.env.NODE_ENV === "development" &&
+    wallet?.toLowerCase() ===
+      "0x75c030008c85bbfbcbdf87f54aab22b1414df559";
+
+  const isSushiExecutionChain =
+    [250, 42220, 42170, 534352, 5000, 2222].includes(chainId);
+
+  const executionChainSupported =
+    [1, 56, 137, 43114, 100, 42161, 10, 8453, 324, 59144].includes(chainId) ||
+    (sushiExecutionEnabled && isSushiExecutionChain);
+
+  const [sushiBusy, setSushiBusy] = useState(false);
+  const sushiLock = useRef(false);
+
+  const selectionKey = [
+    chainId, wallet, src.address, dst.address,
+    amount, src.decimals, dst.decimals, slippageBps
+  ].join(":");
+
+  const currentSelection = useRef(selectionKey);
+  currentSelection.current = selectionKey;
+
   const [spenderInfo, setSpenderInfo] = useState<{
     chainId: number;
     address: Address;
@@ -306,7 +334,8 @@ export default function QuotePanel({ chainId, src, dst, amount, defaultSlippageB
       !!spender &&
       allowance.allowanceWei != null &&
       !allowance.loading &&
-      [1, 56, 137, 43114, 100, 42161, 10, 8453, 324, 59144].includes(chainId) &&
+      executionChainSupported &&
+      !sushiBusy &&
       !!wallet &&
       !!src?.address &&
       !!dst?.address &&
@@ -331,14 +360,249 @@ export default function QuotePanel({ chainId, src, dst, amount, defaultSlippageB
       !!spender &&
       allowance.allowanceWei != null &&
       !allowance.loading &&
-      [1, 56, 137, 43114, 100, 42161, 10, 8453, 324, 59144].includes(chainId) &&
+      executionChainSupported &&
+      !sushiBusy &&
     !!wallet &&
     !!src?.address &&
     !!dst?.address &&
     !!amount &&
     Number(amount) > 0;
 
+  async function handleSushiAction(approve: boolean) {
+    if (!sushiExecutionEnabled || !isSushiExecutionChain) return;
+    if (sushiLock.current) return;
+
+    sushiLock.current = true;
+    setSushiBusy(true);
+
+    try {
+      const meta = getMetaMaskProvider();
+
+      if (!meta?.request || !wallet || !spender ||
+          !src.address || !dst.address) {
+        throw new Error("Connect wallet and select tokens");
+      }
+
+      if (
+        !/^[0-9]+([.][0-9]+)?$/.test(amount) ||
+        amountWeiNeeded <= 0n ||
+        (amount.split(".")[1]?.length ?? 0) > src.decimals ||
+        slippageBps < 0 || slippageBps > 1000
+      ) {
+        throw new Error("Invalid amount or slippage");
+      }
+
+      const chainHex = "0x" + chainId.toString(16);
+
+      await meta.request({
+        method: "wallet_switchEthereumChain",
+        params: [{ chainId: chainHex }]
+      });
+
+      const params = new URLSearchParams({
+        chainId: String(chainId),
+        from: wallet,
+        src: src.address,
+        dst: dst.address,
+        amount,
+        srcDecimals: String(src.decimals),
+        slippageBps: String(slippageBps)
+      });
+
+      const quoteResponse = await fetch(
+        "/api/quote/sushi?" + params,
+        { cache: "no-store" }
+      );
+
+      const quote = await quoteResponse.json();
+
+      if (
+        !quoteResponse.ok ||
+        !quote.ok ||
+        quote.chainId !== chainId ||
+        quote.src?.toLowerCase() !== src.address.toLowerCase() ||
+        quote.dst?.toLowerCase() !== dst.address.toLowerCase() ||
+        String(quote.amountWei) !== amountWeiNeeded.toString()
+      ) {
+        throw new Error("Fresh SushiSwap quote unavailable");
+      }
+
+      const output = BigInt(quote.quote.dstAmount);
+      const minimum =
+        output * BigInt(10000 - slippageBps) / 10000n;
+
+      if (minimum <= 0n) {
+        throw new Error("Invalid minimum output");
+      }
+
+      params.set("prepare", "1");
+      params.set("minimumReceivedWei", minimum.toString());
+
+      const response = await fetch(
+        "/api/swap/sushi?" + params,
+        { cache: "no-store" }
+      );
+
+      const prepared = await response.json();
+      let tx;
+
+      if (approve) {
+        if (
+          response.status !== 409 ||
+          prepared.error !== "Token approval required"
+        ) {
+          throw new Error(
+            prepared.error || "Approval is not required"
+          );
+        }
+
+        const approvalParams = new URLSearchParams({
+          chainId: String(chainId),
+          token: src.address,
+          wallet,
+          amount: amountWeiNeeded.toString()
+        });
+
+        const approvalResponse = await fetch(
+          "/api/sushi/approve?" + approvalParams,
+          { cache: "no-store" }
+        );
+
+        const approval = await approvalResponse.json();
+
+        const expectedData = encodeFunctionData({
+          abi: erc20Abi,
+          functionName: "approve",
+          args: [spender, amountWeiNeeded]
+        });
+
+        if (
+          !approvalResponse.ok ||
+          !approval.ok ||
+          approval.chainId !== chainId ||
+          approval.tx?.to?.toLowerCase() !== src.address.toLowerCase() ||
+          approval.tx?.data?.toLowerCase() !== expectedData.toLowerCase() ||
+          BigInt(approval.tx?.value ?? "0") !== 0n
+        ) {
+          throw new Error("Approval validation failed");
+        }
+
+        tx = approval.tx;
+
+      } else {
+        if (
+          !response.ok ||
+          !prepared.ok ||
+          prepared.simulationPassed !== true ||
+          prepared.readyToSign !== true ||
+          prepared.chainId !== chainId ||
+          prepared.sender?.toLowerCase() !== wallet.toLowerCase() ||
+          prepared.tx?.to?.toLowerCase() !== spender.toLowerCase() ||
+          BigInt(prepared.tx?.value ?? "0") !== 0n
+        ) {
+          throw new Error(
+            prepared.error || "Swap simulation failed"
+          );
+        }
+
+        tx = prepared.tx;
+      }
+
+      const confirmed = window.confirm(
+        approve
+          ? "Approve exactly " + amount + " " +
+            (src.symbol || "tokens") + " for SushiSwap?"
+          : "Swap " + amount + " " +
+            (src.symbol || "tokens") +
+            " for at least " +
+            formatUnits(minimum, dst.decimals) + " " +
+            (dst.symbol || "tokens") + "?"
+      );
+
+      if (!confirmed) return;
+
+      const activeChain = await meta.request({
+        method: "eth_chainId"
+      });
+
+      const accounts = await meta.request({
+        method: "eth_accounts"
+      });
+
+      if (
+        Number(activeChain) !== chainId ||
+        !Array.isArray(accounts) ||
+        accounts[0]?.toLowerCase() !== wallet.toLowerCase() ||
+        currentSelection.current !== selectionKey
+      ) {
+        throw new Error("Wallet or swap selection changed");
+      }
+
+      const hash = await meta.request({
+        method: "eth_sendTransaction",
+        params: [{
+          from: wallet,
+          to: tx.to,
+          data: tx.data,
+          value: "0x0"
+        }]
+      });
+
+      if (
+        typeof hash !== "string" ||
+        !/^0x[0-9a-fA-F]{64}$/.test(hash)
+      ) {
+        throw new Error("Transaction hash unavailable");
+      }
+
+      for (let attempt = 0; attempt < 60; attempt++) {
+        const activeNetwork = await meta.request({
+          method: "eth_chainId"
+        });
+
+        if (Number(activeNetwork) !== chainId) {
+          alert("Transaction submitted. Check wallet activity: " + hash);
+          return;
+        }
+
+        const receipt = await meta.request({
+          method: "eth_getTransactionReceipt",
+          params: [hash]
+        }) as any;
+
+        if (receipt) {
+          if (receipt.status !== "0x1") {
+            alert("Transaction did not succeed: " + hash);
+            return;
+          }
+
+          alert(approve
+            ? "SushiSwap approval confirmed"
+            : "SushiSwap transaction confirmed");
+
+          window.location.reload();
+          return;
+        }
+
+        await new Promise(resolve => setTimeout(resolve, 2000));
+      }
+
+      alert("Transaction submitted but still pending: " + hash);
+
+    } catch (err) {
+      alert(err instanceof Error ? err.message : String(err));
+    } finally {
+      sushiLock.current = false;
+      setSushiBusy(false);
+    }
+  }
+
   async function handleApproveClick() {
+
+    if (isSushiChain) {
+      return handleSushiAction(true);
+    }
+
     try {
       const meta = getMetaMaskProvider();
       if (!meta?.request) {
@@ -409,6 +673,11 @@ export default function QuotePanel({ chainId, src, dst, amount, defaultSlippageB
   }
 
   async function handleSwapClick() {
+
+    if (isSushiChain) {
+      return handleSushiAction(false);
+    }
+
     try {
       const meta = getMetaMaskProvider();
       if (!meta?.request) {
